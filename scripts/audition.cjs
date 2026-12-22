@@ -1,0 +1,68 @@
+// Render alternate takes and a compact review sheet from the actual offline player.
+const {chromium}=require('playwright')
+const fs=require('node:fs'),path=require('node:path'),{pathToFileURL}=require('node:url')
+async function main(){
+ const root=path.resolve(process.argv[2]),out=path.resolve(process.argv[3]||path.join(root,'audition'))
+ fs.mkdirSync(out,{recursive:true})
+ const browser=await chromium.launch({channel:process.env.CHROME_CHANNEL||'chrome',args:process.platform==='darwin'?['--use-angle=metal','--enable-gpu']:[]})
+ try{
+  const page=await browser.newPage()
+  await page.context().setOffline(true)
+  await page.addInitScript(()=>{window.externalClock=true})
+  await page.goto(pathToFileURL(path.join(root,'index.html')).href)
+  await page.waitForFunction(()=>window.draw!=null,null,{timeout:8000})
+  const result=await page.evaluate(()=>{
+    const source=document.querySelector('canvas')
+    const canvas=(w,h)=>{let c=document.createElement('canvas');c.width=w;c.height=h;return c}
+    const [W,H]=plan.size, [x,y,r]=plan.focus
+    const options=[[.74,.78],[1,1],[1.24,1.23]]
+    const sw=352,sh=Math.round(sw*H/W)
+    const sheet=canvas(sw*3,sh+244),ctx=sheet.getContext('2d')
+    const probe=canvas(204,Math.round(204*H/W)),small=probe.getContext('2d',{willReadFrequently:true})
+    const cycle=canvas(168*6,Math.round(168*H/W)*2),film=cycle.getContext('2d')
+    const read=()=>{
+     small.drawImage(source,0,0,probe.width,probe.height)
+     const d=small.getImageData(0,0,probe.width,probe.height).data
+     let count=0,bright=0
+     for(let i=0;i<d.length;i+=4){
+      if(Math.min(d[i],d[i+1],d[i+2])>246)count++
+      bright+=d[i]*.213+d[i+1]*.715+d[i+2]*.072
+     }
+     return [count*400/d.length,bright*4/d.length]
+    }
+    draw(0,{solo:true,wind:false,cloth:false})
+    const base=read()[0]
+    let results=[]
+    ctx.imageSmoothingQuality='high'
+    for(let i=0;i<3;i++){
+     const [windGain,lightGain]=options[i]
+     let peak=-1,best=0,low=255,high=0
+     for(let frame=0;frame<24;frame++){
+       const t=frame/4
+       draw(t,{windGain,lightGain})
+       const [whites,luma]=read()
+       if(whites>peak){peak=whites;best=t}
+       low=Math.min(low,luma);high=Math.max(high,luma)
+     }
+     draw(best,{windGain,lightGain})
+     ctx.drawImage(source,sw*i,0,sw,sh)
+     draw(1.33,{solo:true,windGain})
+     ctx.drawImage(source,x-r,y-r*.78,r*2,r*1.15,sw*i,sh,sw,202)
+     ctx.fillStyle='#081423';ctx.fillRect(sw*i,sh+202,sw,42)
+     ctx.fillStyle='#d6ebff';ctx.font='15px sans-serif'
+     ctx.fillText('ABC'[i]+'   '+best.toFixed(2)+'s    wind '+windGain+'    light '+lightGain,sw*i+14,sh+228)
+     results.push({id:'ABC'[i],windGain,lightGain,peakTime:best,peakWhite:peak,addedWhite:peak-base,low,high})
+    }
+    for(let i=0;i<12;i++){
+     draw(i/2)
+     film.drawImage(source,168*(i%6),Math.floor(i/6)*cycle.height/2,168,cycle.height/2)
+    }
+    const jpg=c=>c.toDataURL('image/jpeg',.94).split(',')[1]
+    return {stats:{base,results},takes:jpg(sheet),cycle:jpg(cycle)}
+  })
+  for(const n of ['takes','cycle'])fs.writeFileSync(path.join(out,n+'.jpg'),Buffer.from(result[n],'base64'))
+  fs.writeFileSync(path.join(out,'takes.json'),JSON.stringify(result.stats,null,2))
+  console.log(result.stats)
+ }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e.message.slice(0,360));process.exitCode=1})

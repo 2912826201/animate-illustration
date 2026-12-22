@@ -1,0 +1,4 @@
+interface:
+  display_name: "单图动态立绘"
+  short_description: "分析单张立绘的遮挡与光源，自动校准发梢边界并生成离线交互动效"
+  default_prompt: "用 $animate-illustration 为这张图设计动作和光效，拆层、检查边界并输出可离线播放的动态立绘。"

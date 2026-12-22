@@ -1,0 +1,16 @@
+# 独立着色器接口
+
+用 UTF-8 保存 scene.glsl。仅写 GLSL ES 3.00 函数。构建命令的 --shader 指向该文件，会嵌入离线页面。旧计划仍可不带 --shader 构建。不要写 main、版本、脚本或重新定义已有名字。
+
+```glsl
+vec2 directPose(vec2 p) { return p; }
+vec3 directLight(vec2 p, vec3 c) { return c; }
+```
+
+上述是接口签名。按原图实现函数内容。先列出希望看见的几种关键状态，写自己的周期曲线和局部采样，必要时写辅助函数。同一事件的次要动作应有明确的先后原因。坐标通过反向采样移动，原图左上为 (0,0)，右下为 size。颜色是 0 到 1 的 RGB。
+
+- directPose 接收默认视差采样点，返回原画采样点，之后才取底图、保护区和部件。需要完全自主运镜时使用 uv*size 作为起点。保护区约束内置风动，自定义坐标仍需自己保护。对齐边界，检查关键区域和画面字符。关掉对应开关时回到原值。
+- directLight 在姿态、风动和内置材质之后运行。关闭光效或仅风动时跳过。计划设 "exclusive":true 可关闭内置材质光照和粒子，只保留自写光照、通用视差和自动分层。只关闭粒子用 "particles":false。原图模式跳过整个自写阶段。
+- 可用变量有 vec2 uv、size，float a、t、TAU、windGain、lightGain，vec4 flags、pivot，vec2 hinge，vec3 palette[2]。t 是 6 秒周期的弧度，a 在仅风动时归零。flags.xyzw 依次是风动、衣料、视差、光效，取值 0 或 1。用 t 或 a 的整数谐波或平滑周期函数避免循环跳变。自写动作响应 windGain，光照响应 lightGain，便于三档审查。
+- 可用函数有 vec3 tex(vec2 p)，mat2 R(float radians)，float noise(vec2 p)、sq(float x)、spot(vec2 normalizedDelta)、fall(float lo,float hi,float x)。spot 返回 exp(-dot(v,v))。texture(bg,p/size).b 为保护遮罩。其他符号以 assets/player.html 的片元着色器为准。
+- 保留 plan.json 所需字段，可将不需要的数组设为空。渲染后实际看图，保留第一版。重新构建时用不同的输出目录。构建只打包，浏览器脚本才会实际编译、运行和检查。

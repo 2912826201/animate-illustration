@@ -2,13 +2,27 @@
 
 给多模态 Agent 一张插画，让它根据画面设计动作和光效，生成一份可以离线播放的 **WebGL 2 动态立绘**。成品是一个自包含的 HTML 文件，浏览器实时渲染，默认每 6 秒循环一次。
 
-| 静态原图 | 动态效果 |
+## 效果对比
+
+左侧为制作时使用的原图，右侧为 Skill 4 复查版的完整循环。点击图片可放大查看。
+
+### 夜航剑士
+
+| 原图 | Skill 4 · 复查版 |
 | :---: | :---: |
-| ![银发法师托起光球的静态插画](assets/before.jpg) | ![长发随风摆动，光球旋转发亮的六秒循环](assets/after.webp) |
+| <img src="assets/night-swordswoman.jpg" width="440" alt="夜航剑士原图"> | <img src="assets/night-swordswoman.webp" width="440" alt="长发迎风扬起，红色光芒沿刀刃掠过"> |
 
-示例底图由 AI 生成。右图截自实际渲染，长发随风起伏，掌心的光球旋转上浮，暖光随之掠过脸颊和耳坠。
+风从发根传到回卷的发梢，握刀的手与刀柄保持贴合。眼睛、肩甲和刀刃依次亮起。
 
-打开生成的 `index.html`，可以暂停、切回原图，或单独开关风动、衣料、视差与光效。
+### 雪中侧颜
+
+| 原图 | Skill 4 · 复查版 |
+| :---: | :---: |
+| <img src="assets/snow-portrait.jpg" width="440" alt="雪中侧颜原图"> | <img src="assets/snow-portrait.webp" width="440" alt="人物垂眸轻眨，发簪随之摆动，雪花从前景飘过"> |
+
+人物微微垂头，缓慢眨眼。鬓发和簪坠稍后摆回，远近两层雪花以不同速度飘落。
+
+以上动图从实际渲染画面导出。打开生成的 `index.html`，可以暂停、切回原图，或单独开关风动、衣料、视差与光效。
 
 ## 快速开始
 
@@ -58,4 +72,6 @@ node scripts/audition.cjs ../artwork/out ../artwork/out/review
 
 ## 许可
 
-[MIT License](LICENSE)
+Skill 代码与文档采用 [MIT License](LICENSE)。示例插画及其动态预览不包含在此许可中，原画权利归原作者所有。
+
+原图来源为 Wallhaven 的[夜航剑士](https://wallhaven.cc/w/0qw8y5)和[雪中侧颜](https://wallhaven.cc/w/r2lgyj)。

@@ -3,7 +3,7 @@
 <style>
 *{box-sizing:border-box}body{background:#080b11;color:white;margin:0;display:grid;place-items:center;height:100dvh;overflow:hidden;font:14px system-ui}
 canvas,img{max-width:100vw;max-height:100dvh;display:block;object-fit:contain}nav{position:fixed;bottom:16px;display:flex;flex-wrap:wrap;justify-content:center;padding:5px;border-radius:28px;background:#060d19dd;border:1px solid #ffffff25;transition:opacity .25s}
-nav.sleep:not(:hover,:focus-within){opacity:0}button{border:0;border-radius:20px;color:white;background:none;padding:9px 12px;font:inherit;cursor:pointer}button.on{background:#14435c;color:#a9efff}
+nav.sleep:not(:hover,:focus-within){opacity:0;pointer-events:none}nav:empty{display:none}button{border:0;border-radius:20px;color:white;background:none;padding:9px 12px;font:inherit;cursor:pointer}button.on{background:#14435c;color:#a9efff}
 @media(max-width:540px){button{padding:9px 7px;font-size:12px}}[hidden]{display:none}
 </style><img hidden alt=""><canvas hidden></canvas><nav></nav>
 <script>
@@ -12,7 +12,10 @@ const [cfg,assets]=/*PAYLOAD*/
 const canvas=document.querySelector('canvas'),nav=document.querySelector('nav')
 const [W,H]=cfg.size
 canvas.width=W;canvas.height=H;document.title=cfg.title
-const opts={still:false,wind:true,cloth:true,depth:true,fx:true,map:false,solo:false}
+// Legacy custom scenes may use flags.z for their own rig. Avoid introducing
+// camera motion into automatically fitted foreground strands.
+const cameraGain=cfg.cameraGain??(cfg.parts.some(p=>p.free&&p.axis)&&!cfg.customSource?.includes('flags.z')?0:1)
+const opts={still:false,wind:true,cloth:true,depth:cameraGain>0,fx:true,map:false,solo:false}
 let sec=0,paused=false,last=0,timer
 const cover=document.querySelector('img')
 cover.src=assets[0];cover.hidden=false
@@ -35,7 +38,7 @@ async function init(){
  uniform sampler2D art,m0,m1,m2,bg,flow,atlas,depths,repair;
  uniform int material,bolts,points;
  uniform vec4 routes[8];uniform vec2 stars[24],hinge;
- uniform float windGain,lightGain;
+ uniform float windGain,lightGain,cameraScale;
  uniform vec2 size;
  uniform vec4 pivot,flags;
  uniform float a,t,front,amount;
@@ -51,6 +54,10 @@ async function init(){
  float fall(float b,float c,float d){return 1.-smoothstep(b,c,d);}
  float spot(vec2 v){return exp(-dot(v,v));}
  mat2 R(float v){return mat2(cos(v),sin(v),-sin(v),cos(v));}
+ float outsideGuard(vec2 p,vec4 ellipse,float margin){
+   float radius=length((p-ellipse.xy)/ellipse.zw);
+   return smoothstep(0.,max(1.,margin),(radius-1.)*min(ellipse.z,ellipse.w));
+ }
  vec3 tex(vec2 p){return texture(art,p/size).rgb;}
  float mask(vec2 p,int i){
   if(i<3)return texture(m0,p/size)[i];
@@ -60,15 +67,28 @@ async function init(){
  float noise(vec2 p){
    vec2 i=floor(p),u=fract(p);u=u*u*(3.-2.*u);
    return mix(mix(hash(i),hash(i+vec2(1,0)),u.x),mix(hash(i+vec2(0,1)),hash(i+1.),u.x),u.y);}
+ // Event centres and widths are seconds, s is the periodic clock angle.
+ const int eventCount=${cfg.gusts?.length||0};
+ uniform vec3 windEvents[6];
  float beat(float s){
+   if(eventCount>0){
+     float sum=0.;
+     for(int i=0;i<eventCount;i++){
+       vec3 e=windEvents[i];
+       float chord=2.*sin(.5*(s-e.x*TAU/6.));
+       sum+=e.z*exp(-sq(chord/(e.y*TAU/6.)));
+     }
+     return clamp(sum,-1.3,1.3);
+   }
    return 1.11*exp(-sq(sin(.5*s-.52)/.304))+.86*exp(-sq(sin(.5*s-2.08)/.281))-.23*exp(-sq(sin(.5*s-1.03)/.189))-.23*exp(-sq(sin(.5*s-2.50)/.201))+.127*sin(5.*s+.65)-.033*cos(7.*s);}
  vec3 cleanPlate(vec2 p){
     return mix(tex(p),texture(repair,p/size).rgb,texture(depths,p/size).b);
  }
  vec2 sharedBend(vec2 p){
    vec2 d=(texture(bg,p/size).rg*255.-128.)/6.;
-   float u=t-.6*p.y/size.y;
-   return p-d*(.76*sin(u)+.23*sin(2.*u-.7))*clamp(windGain,0.,1.25)*flags.x;
+   float u=t-${cfg.hasLagMap?'texture(m2,p/size).b*TAU/6.':'.6*p.y/size.y'};
+   float displacement=eventCount>0?beat(u):(.76*sin(u)+.23*sin(2.*u-.7));
+   return p-d*displacement*clamp(windGain,0.,1.25)*flags.x;
  }
  vec3 wind(vec2 p,vec3 c){
    vec3 info=texture(atlas,p/size).rgb;
@@ -87,6 +107,7 @@ async function init(){
     if(u<=0.||distance(p,base+u*v)>.64*length(v)+5.)continue;
     float j=float(i),phase=t-.12*u-.08*mod(j*2.3,3.)-.25*u*u;
     float gust=beat(phase)*.94-.04+.093*cos(4.*phase+.9*j)+.05*sin(7.*phase+j);
+    if(eventCount>0)gust=beat(phase);
     vec2 d=travel[i]*u*mix(u,smoothstep(0.,1.,u),.48)*clamp(gust*windGain,-1.6,1.6);
     float m=mask(p-d,i);
     float old=mask(p,i);
@@ -228,7 +249,7 @@ async function init(){
    return glow;}
  ${cfg.customSource || 'vec2 directPose(vec2 p){return p;} vec3 directLight(vec2 p,vec3 c){return c;}'}
  void main(){
-  vec2 p=(uv-.5)*size/(1.+.037*flags.z)+.5*size;
+  vec2 p=(uv-.5)*size/(1.+.037*flags.z*cameraScale)+.5*size;
   vec2 ds=texture(depths,p/size).rg;
   float depth=max(ds.r,fall(.90,1.39,length((p-pivot.xy)/pivot.zw)));
   float top=max(ds.g*.91,smoothstep(front-.09*size.x,front+.18*size.x,p.y));
@@ -242,7 +263,7 @@ async function init(){
   vec2 subject=R(.0092*sin(a+.25)+.0025*sin(2.*a+.35))*axis*(1.+.004*cos(a-.39))-axis
      +size.x*vec2(.0061*sin(a-.12)+.0014*sin(2.*a),.0072*cos(a+.25)+.0025*sin(2.*a+.73));
   vec2 fg=material==2?vec2(.013*sin(a+.66),-.012*cos(a+.73)):vec2(.008*sin(a+.68),.008*cos(a-.43));
-  p-=flags.z*mix(mix(size.x*vec2(-.007*sin(a+.48),.006*cos(a-.32)),subject,depth),size.x*fg,top);
+  p-=flags.z*cameraScale*mix(mix(size.x*vec2(-.007*sin(a+.48),.006*cos(a-.32)),subject,depth),size.x*fg,top);
   if(!debugView&&dot(flags.xyz,vec3(1.))>0.)p=directPose(p);
   if(!debugView)p=sharedBend(p);
   vec3 original=tex(p);
@@ -286,6 +307,7 @@ async function init(){
   gl.uniform1i(loc(['art','m0','m1','m2','bg','flow','atlas','depths','repair'][i]),i)
  })
  const set=(n,v)=>gl['uniform'+v.length+'fv'](loc(n),v)
+ cfg.gusts?.forEach((event,i)=>set('windEvents['+i+']',event))
  set('size',cfg.size);set('pivot',cfg.pivot);set('emit',cfg.emit)
  gl.uniform1f(loc('front'),cfg.near)
  gl.uniform1f(loc('amount'),cfg.strength??1)
@@ -377,8 +399,9 @@ async function init(){
        }
        if(alpha<.003)continue
        if(depth){
-        x=(x-W*.5)*1.037+W*.5;y=(y-H*.5)*1.037+H*.5
-        if(plasma&&i<164){x+=W*.008*sin(a+.68);y+=W*.008*cos(a-.43)}
+        const zoom=1+.037*(cameraGain||.25)
+        x=(x-W*.5)*zoom+W*.5;y=(y-H*.5)*zoom+H*.5
+        if(plasma&&i<164){x+=W*.008*(cameraGain||.25)*sin(a+.68);y+=W*.008*(cameraGain||.25)*cos(a-.43)}
        }
        data.set([x,y,width,height,cos(angle),sin(angle),alpha*(cfg.strength??1),warm],8*count++)
      }
@@ -391,7 +414,9 @@ async function init(){
  const dust=makeParticles()
  function draw(time,o={}){
    if(o.still)o={solo:true,wind:false,cloth:false,depth:false,fx:false}
+   o={depth:cameraGain>0,...o}
    gl.useProgram(prog);gl.bindVertexArray(null);gl.disable(gl.BLEND)
+   gl.uniform1f(loc('cameraScale'),cameraGain||.25)
    gl.uniform1f(loc('windGain'),o.windGain??cfg.windGain??1)
    gl.uniform1f(loc('lightGain'),o.lightGain??cfg.lightGain??1)
    const u=((time%6)+6)%6*Math.PI/3
@@ -402,16 +427,16 @@ async function init(){
    if(!cfg.exclusive&&cfg.particles!==false&&!o.solo&&!o.map&&o.fx!==false)dust(u,o.depth!==false)
  }
  function tick(now){
-   if(!paused&&!document.hidden&&!opts.map){sec=(sec+Math.min(.08,(now-last)/1000))%6;draw(sec,opts)}
+   if(!paused&&!document.hidden){sec=(sec+Math.min(.08,(now-last)/1000))%6;draw(sec,opts)}
    last=now;requestAnimationFrame(tick)
  }
  for(const [k,title] of Object.entries({still:'原图',wind:'发梢',cloth:'衣料',depth:'视差',fx:'光效',solo:'仅风动',map:'拆层',pause:'暂停'})){
    const b=document.createElement('button');b.textContent=title;nav.append(b);b.classList.toggle('on',!!opts[k])
    b.onclick=()=>{if(k==='pause'){paused=!paused;b.textContent=paused?'播放':'暂停'}else b.classList.toggle('on',opts[k]=!opts[k]);draw(sec,opts);b.blur()}
  }
- window.draw=draw;window.plan=cfg
+ window.draw=draw;window.plan=cfg;window.playbackTime=()=>sec
  draw(0);cover.hidden=true;canvas.hidden=false;last=performance.now()
  if(!window.externalClock){wake();requestAnimationFrame(tick)}else nav.hidden=true
 }
-init().catch(e=>{console.error(e);nav.textContent=e.message})
+init().catch(e=>{window.renderError=String(e);console.error(e);nav.textContent=e.message})
 </script></html>

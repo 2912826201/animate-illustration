@@ -1,20 +1,23 @@
-const {chromium}=require('playwright')
-const fs=require('node:fs'),path=require('node:path'),{pathToFileURL}=require('node:url')
+const {launch,openPage}=require('./browser.cjs')
+const fs=require('node:fs'),path=require('node:path')
 const assert=require('node:assert/strict')
 async function main(){
+  if(process.argv.includes('--help')||process.argv.length<3){
+    console.log('Usage: node scripts/check.cjs OUT [QA_DIR]')
+    if(!process.argv.includes('--help'))process.exitCode=2
+    return
+  }
  const root=path.resolve(process.argv[2]),out=path.resolve(process.argv[3]||root)
  fs.mkdirSync(out,{recursive:true})
- const b=await chromium.launch({channel:process.env.CHROME_CHANNEL||'chrome',args:process.platform==='darwin'?['--use-angle=metal','--enable-gpu']:[]})
+ const b=await launch()
  try{
- const p=await b.newPage({viewport:{width:540,height:960}})
- await p.context().setOffline(true)
  const errors=[]
- p.on('pageerror',e=>{errors.push(e.message);console.log(e.message.slice(0,500))})
- p.on('console',m=>{if(m.type()==='error'){errors.push(m.text());console.log(m.text().slice(0,500))}})
- await p.addInitScript(()=>{window.externalClock=true})
- await p.goto(pathToFileURL(path.join(root,'index.html')).href)
- await p.waitForFunction(()=>!!window.draw,null,{timeout:6000})
- for(const [name,t,options] of [['map',0,{map:true}],['peak',1.2,{}],['low',2.84,{}],['wind',1.2,{solo:true}],['fixed',1.2,{solo:true,wind:false,cloth:false}]]){
+ const p=await openPage(b,root,errors)
+ const motion=await require('./motion.cjs').measure(p)
+ fs.writeFileSync(path.join(out,'motion.json'),JSON.stringify(motion.stats,null,2))
+ fs.writeFileSync(path.join(out,'mobile.jpg'),Buffer.from(motion.mobile,'base64'))
+ const {pose,full}=motion.stats.layers
+ for(const [name,t,options] of [['map',0,{map:true}],['peak',full.peakTime,{}],['low',0,{}],['wind',pose.peakTime,{solo:true}],['fixed',pose.peakTime,{solo:true,wind:false,cloth:false}]]){
  const frame=await p.evaluate(([t,o,name])=>{
   draw(t,o)
   const [x,y,r]=plan.focus
@@ -48,12 +51,19 @@ async function main(){
    u.forEach((arr,i)=>{for(let k=0;k<arr.length;k++)max[i]=Math.max(max[i],Math.abs(arr[k]-v[i][k]))})
   }
   const hash=t=>{draw(t);return c.toDataURL('image/jpeg',.8)}
-  return {protected:max,loop:hash(0)===hash(6),motion:hash(1)!==hash(2),gl:gl.getError()}
+  return {protected:max,loop:hash(0)===hash(6),gl:gl.getError()}
  })
- result.detail=await require('./inspect.cjs')(p,out)
+ result.motion=full.maxDelta>0
+ result.visualReview='pending'
+ result.warnings=motion.stats.warnings
+ result.detail=await require('./inspect.cjs')(p,out,pose.peakTime,full.peakTime)
+ result.htmlSha256=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(root,'index.html'))).digest('hex')
  console.log(result)
  fs.writeFileSync(path.join(out,'test.json'),JSON.stringify(result))
- assert(result.loop&&result.motion&&!result.gl&&result.protected.every(x=>x===0))
+ assert(result.loop,'Loop mismatch')
+ assert(result.motion,'No motion detected on the 390px full-frame samples')
+ assert(!result.gl,'WebGL error')
+ assert(result.protected.every(x=>x===0),'Protected region changed in solo mode')
  assert(!result.detail.jump,'Inspect the loop boundary for discontinuities')
  assert(!errors.length)
  }finally{await b.close()}

@@ -6,6 +6,29 @@ import numpy as np
 def grow(m,r):
     return cv.dilate(m,np.ones((2*r+1,2*r+1),np.uint8))
 
+def tip_evidence(detail, axis):
+    """Probe both the local tangent and the chord beyond a proposed free end.
+    A ridge can be faint or off-centre. Count supported cross-sections, not
+    just bright pixels in one patch. This is a veto, never proof of a tip.
+    """
+    tip=axis[-1]
+    span=np.linalg.norm(tip-axis[0])
+    reach=int(np.clip(.13*span,10,24))
+    radius=int(np.clip(.04*span,3,7))
+    along=np.arange(4,reach+1)[:,None,None]
+    across=np.arange(-radius,radius+1)[None,:,None]
+    support=0.
+    for start in (axis[0],axis[-2]):
+        v=(tip-start)/np.linalg.norm(tip-start)
+        q=tip+along*v+across*v[::-1]*[-1,1]
+        x,y=np.rint(q).astype(int).transpose(2,0,1)
+        if x.min()<0 or y.min()<0 or x.max()>=detail.shape[1] or y.max()>=detail.shape[0]:
+            return 1.,'border-tip'
+        stripe=detail[y,x]
+        # Require width as well as longitudinal support to reject isolated specks.
+        support=max(support,float(np.mean((stripe>22).sum(axis=1)>=2)))
+    return round(support,3),'continuing-edge' if support>=.6 else None
+
 def prepare(img,cfg,seam,safe,detail):
     H,W=img.shape[:2]
     items={}
@@ -49,15 +72,16 @@ def prepare(img,cfg,seam,safe,detail):
         items[i]=(m,L,score,w,amp,risk,reasons)
     return items
 
-def displacement(shape,bends,clearance):
+def displacement(shape,bends,clearance,lag=None):
     # One vector per pixel. Overlap blends displacements, never two copies of the line.
     H,W=shape
     field=np.zeros((H,W,2),np.float32)
     weights=np.zeros(shape,np.float32)
-    for a,b,d in bends:
+    timing=np.zeros(shape,np.float32) if lag is not None else None
+    for a,b,d,*settings in bends:
         v=b-a
         L=np.linalg.norm(v)
-        rad=max(12.,.4*L)
+        rad=settings[0] if settings else max(12.,.4*L)
         x0,y0=np.maximum(0,np.floor(np.minimum(a,b)-rad)).astype(int)
         x1,y1=np.minimum([W,H],np.ceil(np.maximum(a,b)+rad+1)).astype(int)
         yy,xx=np.mgrid[y0:y1,x0:x1]
@@ -66,6 +90,11 @@ def displacement(shape,bends,clearance):
         m=np.maximum(0,1-r*r)**2*u*u*(3-2*u)
         field[y0:y1,x0:x1]+=m[...,None]*d
         weights[y0:y1,x0:x1]+=m
+        if lag is not None:
+            seconds=settings[1]*u if settings else .6*yy/H*3/np.pi
+            timing[y0:y1,x0:x1]+=m*seconds
+    if lag is not None:
+        lag[:]=np.uint8(np.clip(np.rint(255*timing/np.maximum(weights,.0001)),0,255))
     field/=np.maximum(1,weights[...,None])
     field*=np.clip(clearance/20.,0,1)[...,None]
     if bends:
@@ -96,7 +125,9 @@ def line_conflicts(img,ellipses):
     if not ellipses:return []
     segments=cv.createLineSegmentDetector(cv.LSD_REFINE_STD).detect(cv.cvtColor(img,cv.COLOR_BGR2GRAY))[0]
     if segments is None:return []
-    starts,ends=segments[:,0,:2],segments[:,0,2:]
+    # OpenCV 4.x returns (N,1,4), 5.x may return (N,4).
+    segments=segments.reshape(-1,4)
+    starts,ends=segments[:,:2],segments[:,2:]
     vectors=ends-starts
     lengths=np.linalg.norm(vectors,axis=1)
     blocked=[]
@@ -118,7 +149,7 @@ def remove_mask(cfg,safe,root,axes,img):
     if cfg.get('matte'):
         p=Path(cfg['matte'])
         if p.name!=str(p):raise ValueError('matte must be a sibling file')
-        image=cv.imread(str(root/p),cv.IMREAD_GRAYSCALE)
+        image=cv.imdecode(np.frombuffer((root/p).read_bytes(),np.uint8),cv.IMREAD_GRAYSCALE)
         if image is None or image.shape!=safe.shape:raise ValueError('invalid matte')
         if np.any((grow(image,3)>0)&occupied):raise ValueError('matte intersects protected geometry or moving strands')
         mask=image

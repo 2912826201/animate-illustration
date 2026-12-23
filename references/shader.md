@@ -14,3 +14,8 @@ vec3 directLight(vec2 p, vec3 c) { return c; }
 - 可用变量有 vec2 uv、size，float a、t、TAU、windGain、lightGain，vec4 flags、pivot，vec2 hinge，vec3 palette[2]。t 是 6 秒周期的弧度，a 在仅风动时归零。flags.xyzw 依次是风动、衣料、视差、光效，取值 0 或 1。用 t 或 a 的整数谐波或平滑周期函数避免循环跳变。自写动作响应 windGain，光照响应 lightGain，便于三档审查。
 - 可用函数有 vec3 tex(vec2 p)，mat2 R(float radians)，float noise(vec2 p)、sq(float x)、spot(vec2 normalizedDelta)、fall(float lo,float hi,float x)。spot 返回 exp(-dot(v,v))。texture(bg,p/size).b 为保护遮罩。其他符号以 assets/player.html 的片元着色器为准。
 - 保留 plan.json 所需字段，可将不需要的数组设为空。渲染后实际看图，保留第一版。重新构建时用不同的输出目录。构建只打包，浏览器脚本才会实际编译、运行和检查。
+
+
+- 新计划可以用 beat(t) 与 gusts 同步。t 为弧度，延迟 d 秒使用 beat(t-d*TAU/6.)。关注姿态时让 flags.x 或 flags.y 单独控制位移，不能依赖仅在全效果才变化的 a。flags.z 是视差开关，cameraScale 表示内置镜头幅度。m2.b 可能用于发组相位，请使用 atlas.b 读取衣料权重。
+
+保护图边缘较硬，直接把大位移乘以 1 减保护图，会在眉梢或发丝上形成折痕。让位移在到达保护椭圆前逐渐减到零。可乘以 outsideGuard(p, vec4(cx,cy,rx,ry), margin)，margin 用像素，先给足比位移大数倍的过渡带，再看峰值是否拉扯。眼前交叉线与眨眼必须检查全效果。粒子使用 fract 循环时，随机种子也要循环或在重生前淡出。

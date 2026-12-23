@@ -1,7 +1,7 @@
 // Called on the actual draw function in the offline page by check.cjs.
-module.exports=async function inspect(p,out){
+module.exports=async function inspect(p,out,posePeak,fullPeak){
  const path=require('path'),fs=require('fs')
- const {before,after,sheet,boxes}=await p.evaluate(()=>{
+ const {before,after,sheet,boxes}=await p.evaluate(([posePeak,fullPeak])=>{
   const src=document.querySelector('canvas'),c=document.createElement('canvas')
   c.width=src.width;c.height=src.height
   const g=c.getContext('2d',{willReadFrequently:true})
@@ -26,15 +26,15 @@ module.exports=async function inspect(p,out){
   c.width=5*288;c.height=boxes.length*230
   g.fillStyle='#0a0d13';g.fillRect(0,0,c.width,c.height)
   g.imageSmoothingQuality='high'
-  for(const [j,t] of [-1,.6,1.44,2.8,4.75].entries()){
-    draw(Math.max(0,t),t<0?{still:true}:{solo:true})
+  for(const [j,t] of [-1,posePeak,fullPeak,posePeak,(posePeak+.6)%6].entries()){
+    draw(Math.max(0,t),t<0?{still:true}:j===1?{solo:true}:{})
     boxes.forEach(([x,y,r],i)=>{
      g.drawImage(src,x-r,y-.72*r,2*r,1.44*r,j*288,i*230,288,207)
-     g.fillStyle='#f1f4fb';g.font='13px system-ui';g.fillText((t<0?'Source':t+' s')+'   ('+x+', '+y+')',j*288+9,i*230+223)
+     g.fillStyle='#f1f4fb';g.font='13px system-ui';g.fillText((t<0?'Source':(j===1?'Solo ':'Full ')+t.toFixed(2)+' s')+'   ('+x+', '+y+')',j*288+9,i*230+223)
     })
   }
   return {before,after,boxes,sheet:c.toDataURL('image/jpeg',.97).split(',')[1]}
- })
+ },[posePeak,fullPeak])
  fs.writeFileSync(path.join(out,'crossings.jpg'),Buffer.from(sheet,'base64'))
  const jump=Math.max(before.above15,after.above15)>Math.max(64,6*Math.min(before.above15,after.above15))
  return {before,after,boxes,jump}

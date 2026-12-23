@@ -1,6 +1,12 @@
-# Animate Illustration · 单图动态立绘
+# Animate Illustration 5 · 单图动态立绘
 
 给多模态 Agent 一张插画，让它根据画面设计动作和光效，生成一份可以离线播放的 **WebGL 2 动态立绘**。成品是一个自包含的 HTML 文件，浏览器实时渲染，默认每 6 秒循环一次。
+
+## v5 更新
+
+- 交叉发丝与贴边发梢优先保持连贯。对可以试拆的部件，自动生成独立拆层和共用位移的同刻特写。
+- 用 `fan` 控制整组发束的受力方向和末端滞后，用 `gusts` 安排阵风和回弹，用 `cameraGain` 单独调整运镜。
+- `studio.py` 串联制作、试片和检查，生成手机尺寸对照、分层变化统计和正常播放时的局部采样。代理根据实际画面决定是否回退。
 
 ## 效果对比
 
@@ -32,7 +38,7 @@
 git clone https://github.com/2912826201/animate-illustration.git .agents/skills/animate-illustration
 ```
 
-制作需要 Python 3、NumPy 和 OpenCV。自动审片还需要 Node.js、Playwright 和本机的 Google Chrome。用下面的命令准备依赖。
+制作需要 Python 3、NumPy 和 OpenCV。自动检查还需要 Node.js、Playwright 和支持 WebGL 2 的 Chrome 或 Chromium。用下面的命令准备依赖并检查环境。
 
 ```sh
 SKILL=.agents/skills/animate-illustration
@@ -40,6 +46,7 @@ python3 -m venv "$SKILL/.venv"
 . "$SKILL/.venv/bin/activate"
 python -m pip install -r "$SKILL/scripts/requirements.txt"
 npm install --prefix "$SKILL" --no-save --no-package-lock playwright
+python "$SKILL/scripts/studio.py" --doctor
 ```
 
 在项目里新开会话，附上一张不透明的 PNG 或 JPEG，然后发送下面的请求。
@@ -50,7 +57,7 @@ npm install --prefix "$SKILL" --no-save --no-package-lock playwright
 
 ## 单张图如何动起来
 
-1. **读图与设计**。Agent 找出主体、受力方向、光源和遮挡关系，写出一轮动作的时间线，并为当前画面编写 GLSL 着色器。
+1. **读图与设计**。Agent 找出主体、受力方向、光源和遮挡关系，写出一轮动作的时间线，必要时为当前画面编写 GLSL 着色器。
 2. **拆层与补底**。脚本沿引导线寻找轮廓，检查运动时是否碰到邻近部件。边界清晰的部件可单独拆层，交叠的发束可共用连续形变。移开前景后露出的小块背景用邻域像素修补。
 3. **渲染与复查**。Agent 查看不同风力和光强的试片，放大检查发梢、遮挡交界和循环接缝，再调整动作。首版和复查版分开保存。
 
@@ -60,15 +67,15 @@ npm install --prefix "$SKILL" --no-save --no-package-lock playwright
 
 [动作计划](references/plan.md) · [拆层与遮挡](references/occlusion.md) · [着色器接口](references/shader.md)
 
-已有原图、`plan.json` 和 `scene.glsl` 时，可以直接重建。以下命令从 Skill 根目录运行，假设 Python 环境已激活，输入文件放在同级的 `artwork` 目录。
+已有原图和 `plan.json` 时可以直接重建。没有自定义着色器时省略 `--shader` 及其参数。以下命令从 Skill 根目录运行，假设 Python 环境已激活，输入文件放在同级的 `artwork` 目录。
 
 ```sh
-python scripts/fit.py ../artwork/input.png ../artwork/plan.json ../artwork/out --shader ../artwork/scene.glsl
-node scripts/check.cjs ../artwork/out ../artwork/out/qa
-node scripts/audition.cjs ../artwork/out ../artwork/out/review
+python scripts/studio.py ../artwork/input.png ../artwork/plan.json ../artwork/out --shader ../artwork/scene.glsl
 ```
 
-打开 `out/index.html` 播放。查看 `out/fit.json` 了解拆层决策，查看 `out/qa/crossings.jpg` 检查交界，查看 `out/review/cycle.jpg` 检查整轮动作。
+每轮使用新的空目录。打开 `out/index.html` 播放，按 `out/report.json` 的清单查看主动作、交叉点、实播采样和可用的拆层对照。技术检查通过后仍需看图。定制播放器后，可用 `python scripts/studio.py --review ../artwork/out` 复查最终页面。
+
+更多安装方式、检查字段和底层命令见[运行与报告](references/review.md)。
 
 ## 许可
 

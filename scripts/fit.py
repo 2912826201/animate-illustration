@@ -58,8 +58,8 @@ def seam(img,axis):
     cv.fillPoly(mask,[np.round(contour*8).astype('int32')],255,lineType=cv.LINE_AA,shift=3)
     return mask, round(float(L),1), round(np.sqrt(np.prod(scores)),3),round(float(np.median(np.sum(widths,axis=0))),1)
 
-def run(source,plan,out,shader=None):
-    cfg=json.loads(plan.read_text())
+def run(source,plan,out,shader=None,*,variant="auto"):
+    cfg=json.loads(plan.read_text(encoding="utf-8-sig"))
     cfg.pop('customSource',None)
     if shader:
         src=shader.read_text(encoding='utf-8')
@@ -68,8 +68,8 @@ def run(source,plan,out,shader=None):
         cfg['customSource']=src
     elif cfg.get('exclusive'):
         raise ValueError('exclusive mode requires --shader')
-    img=cv.imread(str(source))
-    if img is None: raise ValueError(source)
+    img=cv.imdecode(np.frombuffer(source.read_bytes(),np.uint8),cv.IMREAD_COLOR)
+    if img is None: raise ValueError("Cannot read image: "+str(source))
     H,W=img.shape[:2]
     if [W,H]!=cfg['size']:raise ValueError('wrong plan dimensions')
     for key in ['palette','lights','sweeps','focus','pivot','near','parts','emit','wind','title']:
@@ -84,12 +84,37 @@ def run(source,plan,out,shader=None):
     for key in ['pivot','emit']:
         if len(cfg[key])!=4 or min(cfg[key][2:])<=0:raise ValueError(key)
     for x,y,r,s in cfg.get('protect',[]):
+        if not all(type(n)==int for n in (x,y,r,s)):raise ValueError('protect needs integer pixel coordinates')
         if not (0<x<W and 0<y<H and min(r,s)>0):raise ValueError('protection ellipse')
     if 'orb' in cfg and (len(cfg['orb'])!=5 or cfg['orb'][2]<=0):raise ValueError('orb')
     if cfg.get('style','ambient') not in ['ambient','plasma','current']:raise ValueError('invalid style')
     if len(cfg.get('arcs',[]))>8 or len(cfg.get('flashes',[]))>24:raise ValueError('too many emitters')
     if 'widths' in cfg and (len(cfg['widths'])!=len(cfg.get('flows',[])) or any(x<=0 for x in cfg['widths'])):raise ValueError('flow widths')
     if cfg['wind'] not in ('lift','out','right','left'):raise ValueError('unknown wind')
+    def number(x):
+        return type(x) in (float,int) and np.isfinite(x)
+    camera=cfg.get("cameraGain")
+    if "cameraGain" in cfg and not (number(camera) and 0<=camera<=1):
+        raise ValueError("cameraGain must be 0..1")
+    gusts=cfg.get("gusts",[])
+    if not isinstance(gusts,list) or len(gusts)>6:
+        raise ValueError("gusts must be an array of up to six [second, width, gain] events")
+    for event in gusts:
+        if not (isinstance(event,list) and len(event)==3 and all(map(number,event))
+                and 0<=event[0]<6 and .1<=event[1]<=2 and -1.3<=event[2]<=1.3):
+            raise ValueError("gusts need [second 0..<6, width .1..2, gain -1.3..1.3]")
+    for box in [cfg["focus"],*cfg.get("inspect",[]),*([cfg["lead"]] if "lead" in cfg else [])]:
+        if not (len(box)==3 and all(map(number,box)) and 0<=box[0]<W and 0<=box[1]<H and box[2]>0):
+            raise ValueError("focus, lead and inspect boxes need [x, y, positive radius] inside image")
+    if cfg.get("leadMode","pose") not in ("pose","fx","camera"):
+        raise ValueError("leadMode must be pose, fx or camera")
+    for part in cfg["parts"]:
+        gain=part.get("gain",1)
+        if not number(gain) or not 0<=gain<=1.35:raise ValueError("part gain must be 0..1.35")
+        if part.get("free") and part.get("material") in ("strand","hem","ribbon"):
+            axis=part.get("axis",[])
+            if len(axis)<2 or any(len(pt)!=2 or not all(map(number,pt)) for pt in axis):
+                raise ValueError("free parts need at least two [x, y] axis points")
     out.mkdir(exist_ok=True,parents=True)
     def field():return np.zeros((H,W),np.uint8)
     def ellipse(a):
@@ -101,19 +126,39 @@ def run(source,plan,out,shader=None):
     guard=field()
     for a in cfg.get('protect',[]):guard=cv.max(guard,ellipse(a))
     safe=cv.dilate(guard,np.ones((5,5),np.uint8))==0
-    dist_safe=cv.distanceTransform(np.uint8(safe),cv.DIST_L2,3)
     sheets=[field() for i in range(8)]
     ink=field(); cloth=field(); data=[]; logs=[]; fabric=[]
     detail=cv.cvtColor(img,cv.COLOR_BGR2GRAY)
     detail=cv.absdiff(cv.dilate(detail,np.ones((3,3),np.uint8)),cv.erode(detail,np.ones((3,3),np.uint8)))
     candidates=occ4.prepare(img,cfg,seam,safe,detail)
-    bends=[]
+    bends=[]; lag=None
     for idx,part in enumerate(cfg['parts']):
         name=part['name']
         row={'name':name,'action':'hold'}
         logs.append(row)
+        if part['material']=='fan' and part.get('free'):
+            line=np.asarray(part.get("axis",[]),float)
+            motion=np.asarray(part.get("move",[]),float)
+            radius=part.get("radius")
+            delay=part.get("lag",.28)
+            if (line.shape!=(2,2) or not np.isfinite(line).all() or np.any(line<0)
+                    or np.any(line>=[W,H]) or np.linalg.norm(line[1]-line[0])<14
+                    or motion.shape!=(2,) or not np.isfinite(motion).all()
+                    or not number(radius) or not 4<=radius<=max(W,H)
+                    or not number(delay) or not 0<=delay<=1):
+                raise ValueError("fan needs axis [root, tip], move [dx,dy], radius >=4 and lag 0..1")
+            amplitude=np.linalg.norm(motion)
+            if not amplitude or not part.get("gain",1):
+                row.update(reason="zero displacement")
+                continue
+            scale=min(part.get("gain",1),min(.22*radius,.16*np.linalg.norm(line[1]-line[0]),20)/amplitude)
+            bends.append((*line,motion*scale,radius,delay))
+            if lag is None:lag=field()
+            row.update(action="shared-bend",reason="continuous fan",travelCap=round(float(amplitude*scale),2))
+            continue
         if part['material']=='cloth' and 'area' in part:
             x,y,rx,ry=part['area']
+            if min(rx,ry)<=0:raise ValueError('cloth area requires positive radii')
             ygrid,xgrid=np.ogrid[:H,:W]
             env=np.clip(1-((xgrid-x)/rx)**2-((ygrid-y)/ry)**2,0,1)
             m=np.uint8(255*env*env*(3-2*env))
@@ -134,8 +179,20 @@ def run(source,plan,out,shader=None):
         n*=np.sign(n@target) or 1
         row.update(edge=score,width=width,textureRisk=round(risk,3),risks=reasons,
                    protected=round(float(np.mean(~safe[m>0])),3))
-        if len(data)>=8:reasons.append('layer-limit')
+        if sum(p.get("compare",False) for p in logs)>=8:reasons.append('layer-limit')
         if amp<1.35:reasons.append('small')
+        support,flag=occ4.tip_evidence(detail,np.asarray(axis,np.float32))
+        row['tipSupport']=support
+        if flag=='border-tip':reasons.append(flag)
+        if not reasons:
+            # Only the diagnostic build can relax the new heuristic. Never
+            # bypass explicit shared, protection, neighbours or unsafe repair.
+            warnings=[r for r in (flag,'uncertain-seam' if score<.75 else None) if r]
+            row.update(compare=True,tipWarnings=warnings)
+            if variant=="shared":
+                reasons.append("shared-trial")
+            elif variant=="auto":
+                reasons.extend(warnings)
         if reasons:
             if row['protected']>.25 or part.get('gain',1)<=0 or score<.18:
                 row.update(reason='遮挡或轮廓不确定，保留原像素')
@@ -156,11 +213,11 @@ def run(source,plan,out,shader=None):
     custom,rejected,edges=occ4.remove_mask(cfg,safe,plan.parent,ink,img)
     cfg['rejectedCutouts']=rejected
     dxdy=occ4.displacement((H,W),bends,cv.distanceTransform(
-        np.uint8(safe & (occ4.grow(ink,4)==0)),cv.DIST_L2,3))
+        np.uint8(safe & (occ4.grow(ink,4)==0)),cv.DIST_L2,3),lag)
     dx,dy=cv.split(dxdy)
     plate=occ4.plate(img,cv.max(ink,custom),guard)
     if np.any(custom) or np.any(ink):
-        cv.imwrite(str(out/'reveal.png'),np.where((cv.max(ink,custom)>0)[...,None],plate,img))
+        (out/'reveal.png').write_bytes(cv.imencode('.png',np.where((cv.max(ink,custom)>0)[...,None],plate,img))[1].tobytes())
     cloth=cv.GaussianBlur(cloth,(0,0),2);cloth[~safe]=0
     # Curved paths with a chromatic affinity mask. Encode signed tangent and arc phase.
     flow=np.zeros((H,W,4),np.uint8);flow[:,:,:2]=128
@@ -203,18 +260,19 @@ def run(source,plan,out,shader=None):
     # Pack fields as RGB to avoid premultiplication loss in browser image decoders.
     def encode(a):
         return 'data:image/png;base64,'+base64.b64encode(cv.imencode('.png',a[...,::-1])[1]).decode()
-    maps=[encode(np.dstack(t)) for t in [sheets[:3],sheets[3:6],sheets[6:]+[cloth],[dx,dy,guard],[flow[:,:,0],flow[:,:,1],flow[:,:,2]],[flow[:,:,3],ink,cloth],[body,near,custom]]]
+    maps=[encode(np.dstack(t)) for t in [sheets[:3],sheets[3:6],sheets[6:]+[cloth if lag is None else lag],[dx,dy,guard],[flow[:,:,0],flow[:,:,1],flow[:,:,2]],[flow[:,:,3],ink,cloth],[body,near,custom]]]
     maps.append(encode(plate[:,:,::-1]))
     report={'source_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'parts':logs,'lineConflicts':edges,'rejectedCutouts':rejected,'maxBend':round(float(np.max(np.linalg.norm(dxdy.astype(float)-128,axis=2)))/6,2)}
-    report.update(plan_sha256=hashlib.sha256(plan.read_bytes()).hexdigest(),
+    report.update(variant=variant,plan_sha256=hashlib.sha256(plan.read_bytes()).hexdigest(),
                   shader_sha256=hashlib.sha256(shader.read_bytes()).hexdigest() if shader else None)
-    (out/'fit.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
-    print(json.dumps(logs,ensure_ascii=False))
-    cfg.update(locks=data,cloth=fabric)
+    (out/'fit.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+    if __name__=="__main__":print(json.dumps(logs,ensure_ascii=False))
+    cfg.update(locks=data,cloth=fabric,hasLagMap=lag is not None)
     art='data:image/png;base64,'+base64.b64encode(cv.imencode('.png',img)[1]).decode()
-    template=(Path(__file__).resolve().parents[1]/'assets/player.html').read_text()
+    template=(Path(__file__).resolve().parents[1]/'assets/player.html').read_text(encoding='utf-8')
     obj=json.dumps([cfg,[art,*maps]],ensure_ascii=False).replace('<','\\u003c')
-    (out/'index.html').write_text(template.replace('/*PAYLOAD*/',obj))
+    (out/'index.html').write_text(template.replace('/*PAYLOAD*/',obj),encoding='utf-8')
+    return report
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()

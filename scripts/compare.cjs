@@ -32,7 +32,7 @@ async function main(){
       draw(0,{still:true})
       const base=read(),best=tips.map(()=>({time:0,delta:-1}))
       for(let frame=0;frame<60;frame++){
-        draw(frame/10,{solo:true,cloth:false})
+        draw(frame/10,{solo:true,expression:false,sway:false,cloth:false})
         const data=read()
         best.forEach((row,j)=>{
           let diff=0
@@ -51,7 +51,7 @@ async function main(){
       c.width=240;c.height=192
       const g=c.getContext('2d')
       return rows.map(({x,y,r,split,shared})=>{
-        return [[0,{still:true}],[split.time,{solo:true,cloth:false}],[split.time,{}],[shared.time,{}]].map(([t,o])=>{
+        return [[0,{still:true}],[split.time,{solo:true,expression:false,sway:false,cloth:false}],[split.time,{}],[shared.time,{}]].map(([t,o])=>{
           draw(t,o)
           g.fillStyle='#0d1722';g.fillRect(0,0,240,192)
           g.drawImage(src,x-r,y-.8*r,2*r,1.6*r,0,0,240,192)

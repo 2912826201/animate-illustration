@@ -34,7 +34,7 @@ async function main(){
      }
      return [count*400/d.length,bright*4/d.length]
     }
-    draw(0,{solo:true,wind:false,cloth:false})
+    draw(0,{solo:true,expression:false,sway:false,wind:false,cloth:false})
     const base=read()[0]
     let results=[]
     ctx.imageSmoothingQuality='high'

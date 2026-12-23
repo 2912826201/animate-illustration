@@ -1,4 +1,4 @@
 interface:
   display_name: "单图动态立绘"
-  short_description: "为单张插画设计主动作，对照拆层与连续形变，复看离线动态立绘"
-  default_prompt: "用 $animate-illustration 把这张图做成离线动态立绘，检查主动作、交叉细节和完整循环，修正穿帮后交付 HTML。"
+  short_description: "为单张插画设计身姿、表情与光影，检查肢体和完整循环"
+  default_prompt: "用 $animate-illustration 把这张图做成离线动态立绘，按画面设计表情与光影，检查主动作、交叉细节和完整循环，修正穿帮后交付 HTML。"

@@ -17,7 +17,7 @@ async function main(){
  fs.writeFileSync(path.join(out,'motion.json'),JSON.stringify(motion.stats,null,2))
  fs.writeFileSync(path.join(out,'mobile.jpg'),Buffer.from(motion.mobile,'base64'))
  const {pose,full}=motion.stats.layers
- for(const [name,t,options] of [['map',0,{map:true}],['peak',full.peakTime,{}],['low',0,{}],['wind',pose.peakTime,{solo:true}],['fixed',pose.peakTime,{solo:true,wind:false,cloth:false}]]){
+ for(const [name,t,options] of [['map',0,{map:true}],['peak',full.peakTime,{}],['low',0,{}],['wind',pose.peakTime,{solo:true}],['fixed',pose.peakTime,{solo:true,expression:false,sway:false,wind:false,cloth:false}]]){
  const frame=await p.evaluate(([t,o,name])=>{
   draw(t,o)
   const [x,y,r]=plan.focus
@@ -38,7 +38,7 @@ async function main(){
   const c=document.querySelector('canvas'),gl=c.getContext('webgl2')
   const pts=plan.protect||[],max=pts.map(()=>0)
   const at=(t,flag)=>{
-    draw(t,{solo:true,wind:flag,cloth:flag})
+    draw(t,{solo:true,expression:false,sway:false,wind:flag,cloth:flag})
     return pts.map(([x,y,w,h])=>{
       const r=Math.floor(.6*Math.min(x,c.width-x,w)),s=Math.floor(.6*Math.min(y,c.height-y,h))
       let data=new Uint8Array(16*r*s)
@@ -53,9 +53,11 @@ async function main(){
   const hash=t=>{draw(t);return c.toDataURL('image/jpeg',.8)}
   return {protected:max,loop:hash(0)===hash(6),gl:gl.getError()}
  })
+ result.rigidCount=await p.evaluate(()=>(plan.rigid?.length||0)+(plan.track?.length||0))
+ result.performance=await require('./performance.cjs')(p,out)
  result.motion=full.maxDelta>0
  result.visualReview='pending'
- result.warnings=motion.stats.warnings
+ result.warnings=motion.stats.warnings.concat(result.performance?.warnings||[])
  result.detail=await require('./inspect.cjs')(p,out,pose.peakTime,full.peakTime)
  result.htmlSha256=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(root,'index.html'))).digest('hex')
  console.log(result)

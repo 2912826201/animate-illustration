@@ -1,8 +1,20 @@
-# Animate Illustration 5 · 单图动态立绘
+# Animate Illustration 5.3 · 单图动态立绘
 
 给多模态 Agent 一张插画，让它根据画面设计动作和光效，生成一份可以离线播放的 **WebGL 2 动态立绘**。成品是一个自包含的 HTML 文件，浏览器实时渲染，默认每 6 秒循环一次。
 
-## v5 更新
+## 5.3 表情与光影
+
+- **表情**　用 `expression` 编排视线、眨眼、眉毛和嘴角。眼睑沿标注的轮廓遮住虹膜。关闭光效后，人物仍能做出表情。
+- **光影**　用 `radiance` 让亮纹依次发光，控制分叉、反光和火花的起点、方向与衰减。两种通道均可单独使用，按图标注即可，无需自写着色器。
+- **复查**　按关键帧对照关闭通道、启用通道和全效果的画面。标注了跟踪区时，另行关闭表情和光效复查形状，便于判断闭眼或强光造成的跟踪误差。
+
+参见[表情与光影的计划示例](references/performance.md)。旧计划可沿用原配置。新图需要根据画面重新标注五官、受光区域和动作时刻。
+
+## 5.2 身姿与 5.1 肢体保护
+
+用 [`sway`](references/plan.md#身姿与跟随) 让人物独立于镜头移动重心、蓄力和回摆。用 [`rigid`](references/anatomy.md) 让手指、手腕和接触物一起跟随，保持相对位置。用 `track` 观察其他区域的移动行程和形状偏差。
+
+## 5.0 发丝与动作复查
 
 - 交叉发丝与贴边发梢优先保持连贯。对可以试拆的部件，自动生成独立拆层和共用位移的同刻特写。
 - 用 `fan` 控制整组发束的受力方向和末端滞后，用 `gusts` 安排阵风和回弹，用 `cameraGain` 单独调整运镜。
@@ -65,7 +77,7 @@ python "$SKILL/scripts/studio.py" --doctor
 
 ## 自定义制作
 
-[动作计划](references/plan.md) · [拆层与遮挡](references/occlusion.md) · [着色器接口](references/shader.md)
+[动作计划](references/plan.md) · [表情与光影](references/performance.md) · [肢体与接触](references/anatomy.md) · [拆层与遮挡](references/occlusion.md) · [着色器接口](references/shader.md)
 
 已有原图和 `plan.json` 时可以直接重建。没有自定义着色器时省略 `--shader` 及其参数。以下命令从 Skill 根目录运行，假设 Python 环境已激活，输入文件放在同级的 `artwork` 目录。
 
@@ -76,6 +88,14 @@ python scripts/studio.py ../artwork/input.png ../artwork/plan.json ../artwork/ou
 每轮使用新的空目录。打开 `out/index.html` 播放，按 `out/report.json` 的清单查看主动作、交叉点、实播采样和可用的拆层对照。技术检查通过后仍需看图。定制播放器后，可用 `python scripts/studio.py --review ../artwork/out` 复查最终页面。
 
 更多安装方式、检查字段和底层命令见[运行与报告](references/review.md)。
+
+## 本地测试
+
+准备好依赖后，在仓库根目录运行以下命令。测试会在临时目录绘制一张校准脸，分别检查表情、暖光和两者组合，验证闭眼遮挡与首尾循环。测试无需用户图片或网络服务。
+
+```sh
+node tests/expression.cjs . "$(mktemp -d)"
+```
 
 ## 许可
 

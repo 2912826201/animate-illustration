@@ -1,6 +1,6 @@
 ---
 name: animate-illustration
-description: 把用户提供的单张插画、手办图或壁纸做成离线 WebGL 2 动态立绘。适用于动态壁纸、发丝与衣料动画、材质光效及成片复查。Animate a supplied still illustration with layered motion and visual review.
+description: 把用户提供的单张插画、手办图或壁纸做成离线 WebGL 2 动态立绘。适用于动态壁纸、角色表情、身姿、发丝与衣料动画、发光与反射及成片复查。Animate a supplied still illustration with layered motion and visual review.
 ---
 
 # 从一张图到六秒循环
@@ -17,8 +17,11 @@ description: 把用户提供的单张插画、手办图或壁纸做成离线 Web
 
 ## 2. 用计划控制主动作
 
-读 [计划字段](references/plan.md) 和 [遮挡与回退](references/occlusion.md)，写 UTF-8 plan.json。新计划填 leadMode、lead、cameraGain。按图标保护区和 inspect 交叉点。对会露底的地方写清谁遮住谁、移动后露出什么。
+读 [计划字段](references/plan.md) 和 [遮挡与回退](references/occlusion.md)，写 UTF-8 plan.json。新计划填 leadMode、lead、cameraGain。按图标保护区和 inspect 交叉点。遇到手脚、关节、持物或明显透视缩短，先读 [肢体与接触关系](references/anatomy.md)。对会露底的地方写清谁遮住谁、移动后露出什么。
 
+- 单张图里的手掌、指节、腕部和接触物要一起保持形状。没有可信的关节分层时，给完整结构画 rigid 多边形，按发力时刻填 reviewTimes。不要用局部缩放、按手指错峰或电弧位移带动皮肤。保护区随上身整体移动，手指保持相对位置。protect 只约束部分内置通道。
+- 人物有蓄力、呼吸或回摆时，优先用 body、hinge 和 sway 让重心相对背景移动。肩部先起势，头颈可有小幅跟随，发尖与衣摆最后收住。用 track 单独跟踪脸部。保留已有晃动时，关镜头比较新旧版本的摆幅、节奏和回弹，防止修手时把整个人固定。
+- 人物特写、可读的五官或有明确光源时，读 [表情与光的节奏](references/performance.md)。按图设计前后能辨识的情绪，用 expression 编排视线、睑线、眉与嘴角。按光源和受光面选 radiance 的路径、反光与衰减。让表情独立于光效，检查关光后是否仍能读出情绪。优先用计划表达可复用的动作，保留单图坐标、配色和剧情在任务目录。
 - 同根、交叉、贴边或看不清末端的发束先用 fan 或 shared。真正独立的自由尖才用 strand，中心轴从根到尖，不能在连续线中段截断。跟身体相连的衣料可用 cloth。先给主动作足够的范围，再安排小幅余摆。
 - 通过 gusts 安排单次动作、停顿和回弹，按需要给各组不同的滞后。把镜头和特效关掉也应看得出计划中的主体动作。若主动作就是光或镜头，单独审它对应的画面。
 - 按图设计光源、受光面、反射和前后景，留出暗部。通用计划表达不了关键动作时，读 [GLSL 接口](references/shader.md)，在任务目录写 scene.glsl 或增加专属渲染步骤。不要用提高全局亮度、整图晃动或铺粒子掩盖动作不足。不要把个案坐标写回 Skill。
@@ -38,7 +41,8 @@ python3 scripts/studio.py "IMAGE" "PLAN" "OUT" --shader "SCENE"
 
 1. 看 qa/mobile.jpg、review/cycle.jpg 和实播采样 review/playback.jpg。用正常观看尺寸对照原图、主动作和全效果，指出一个具体的形状变化和时间。主动作读不出来时先改发组、受力路径或材质流动。只剩相机或粒子在动时重新设计。
 2. 看 fit.json、qa/crossings.jpg、存在时的 review/tips.jpg 和 reveal.png。放大发梢、发根、交叉点和补底，逐束找截断、残线、错位、粘连和变脸。发现独立层破损，改该束 shared 为 true 后重跑。共用位移仍误伤硬边时缩窄、缩短或固定该束。不要把 trials 里的诊断页当成品。
-3. 看 review/takes.jpg 的三档风光与 qa/peak.jpg、low.jpg、map.jpg、wind.jpg、fixed.jpg。检查材质质感、瞳孔、硬物和暗部。近白比例只帮助定位过曝。好风与好光可分开选。若三档都弱，改变动作方案。
-4. 写回选择后对最终页面重新检查，最后一次修改播放器、压缩或换着色器也算新版本。实看完整循环及峰值特写，核对 qa/test.json 的保护区与首尾接缝。不能播放或不能看图时明确标为未实看。禁止凭技术检查宣称没有穿帮。
+3. 有表情或光影计划时看 qa/expression-*.jpg、qa/radiance-*.jpg 及存在时的 qa/structure/rigid-*.jpg。逐帧核对眼睑遮挡、神态转折、光的传播与指缘。看 review/takes.jpg 的三档风光与 qa/peak.jpg、low.jpg、map.jpg、wind.jpg、fixed.jpg。检查材质质感、瞳孔、硬物和暗部。近白比例只帮助定位过曝。好风与好光可分开选。若三档都弱，改变动作方案。
+4. 人物动作看 qa/rigid-*.jpg 和刚性区域的图层图，按原图、蓄力、发力前后、峰值、回弹对齐观察整条肢体和接触物。有 sway 时单看身姿，核对头肩、手腕的行程和背景直线。全效果与仅主体都要看，局部最坏帧可能比整图峰值早。指缝开合、关节缩短、腕部变细或握点滑动时先撤掉致变形的采样，修好再审。RIGID_ 警告须逐项核对，跟踪失败要补看全效果局部。
+5. 写回选择后对最终页面重新检查，最后一次修改播放器、压缩或换着色器也算新版本。实看完整循环及峰值特写，核对 qa/test.json 的保护区与首尾接缝。不能播放或不能看图时明确标为未实看。禁止凭技术检查宣称没有穿帮。
 
 交付 index.html 和简短复查结论。把最终 HTML 的 htmlSha256、关键帧时刻、实际看到的动作与瑕疵、各轮取舍和限制写入任务目录 review.md。分清代理判断与脚本结果、初版与最终版。若新方案仍弱于已确认的版本，交付最佳可用版本并指出差距。

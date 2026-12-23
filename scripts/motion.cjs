@@ -16,8 +16,10 @@ async function measure(page){
     const [x,y,r]=plan.lead||plan.focus
     const l=Math.max(0,Math.floor((x-r)*w/W)),right=Math.min(w,Math.ceil((x+r)*w/W))
     const top=Math.max(0,Math.floor((y-r)*h/H)),bottom=Math.min(h,Math.ceil((y+r)*h/H))
-    const modes={full:{},pose:{solo:true},wind:{solo:true,cloth:false},cloth:{solo:true,wind:false},
-      fx:{wind:false,cloth:false,depth:false},camera:{wind:false,cloth:false,fx:false}}
+    const modes={full:{},pose:{solo:true},wind:{solo:true,expression:false,sway:false,cloth:false},cloth:{solo:true,expression:false,sway:false,wind:false},
+      fx:{expression:false,sway:false,wind:false,cloth:false,depth:false},camera:{expression:false,sway:false,wind:false,cloth:false,fx:false}}
+    if(plan.expression)modes.expression={solo:true,wind:false,cloth:false,sway:false,expression:true}
+    if(plan.sway)modes.sway={solo:true,expression:false,sway:true,wind:false,cloth:false}
     const layers={},warnings=[],frames=60
     const round=x=>+x.toFixed(4)
     for(const [key,opt] of Object.entries(modes)){
@@ -50,6 +52,8 @@ async function measure(page){
     if(declared&&layers[mode].maxDelta===0)warnings.push('NO_LEAD_MOTION')
     if(mode!=='camera'&&layers.camera.mean>Math.max(1,3*layers.pose.mean))warnings.push('CAMERA_DOMINATES')
     if(mode==='pose'&&layers.fx.mean>Math.max(1,3*layers.pose.mean))warnings.push('FX_DOMINATES')
+    if(plan.expression&&!layers.expression.maxDelta)warnings.push('NO_EXPRESSION')
+    if(plan.sway&&!layers.sway.peak)warnings.push('NO_SWAY')
     const at=layers[mode].leadPeak?layers[mode].leadTime:layers[mode].peakTime||layers.full.peakTime
     const sheet=document.createElement('canvas'),g=sheet.getContext('2d')
     sheet.width=3*w;sheet.height=h+32

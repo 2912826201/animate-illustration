@@ -15,7 +15,9 @@ canvas.width=W;canvas.height=H;document.title=cfg.title
 // Legacy custom scenes may use flags.z for their own rig. Avoid introducing
 // camera motion into automatically fitted foreground strands.
 const cameraGain=cfg.cameraGain??(cfg.parts.some(p=>p.free&&p.axis)&&!cfg.customSource?.includes('flags.z')?0:1)
-const opts={still:false,wind:true,cloth:true,depth:cameraGain>0,fx:true,map:false,solo:false}
+/*PERFORMANCE*/
+const score=!!(cfg.expression||cfg.radiance)
+const opts={still:false,expression:!!cfg.expression,radiance:!!cfg.radiance,sway:!!cfg.sway,wind:true,cloth:true,depth:cameraGain>0,fx:true,map:false,solo:false}
 let sec=0,paused=false,last=0,timer
 const cover=document.querySelector('img')
 cover.src=assets[0];cover.hidden=false
@@ -37,10 +39,15 @@ async function init(){
  shader(gl.FRAGMENT_SHADER,`in vec2 uv;out vec4 frag;
  uniform sampler2D art,m0,m1,m2,bg,flow,atlas,depths,repair;
  uniform int material,bolts,points;
+ uniform sampler2D rigidMap;
+ const bool hasRigid=${cfg.rigidMap?'true':'false'};
  uniform vec4 routes[8];uniform vec2 stars[24],hinge;
  uniform float windGain,lightGain,cameraScale;
  uniform vec2 size;
  uniform vec4 pivot,flags;
+ uniform vec4 swayPose;
+ uniform bool swayOn;
+
  uniform float a,t,front,amount;
  uniform bool debugView;
  uniform vec3 palette[2];
@@ -247,6 +254,20 @@ async function init(){
    float phase=(material==1?length(p-ball.xy)*24.:dot(p,vec2(18.,14.)))/size.x-5.*a+sin(p.x*25./size.x-2.*a);
    glow+=palette[0]*blue*(.038+(material==1?.53:.32)*pow(.5+.5*cos(phase),6.));
    return glow;}
+ // A single similarity transform, independent of the depth/cloth/FX fields.
+ vec2 rigidBase(){
+   float k=flags.z*cameraScale;
+   vec2 drift=vec2(.006*sin(a-.12),.007*cos(a+.25));
+   return ((uv-.5)/(1.+.037*k)+.5-drift*k)*size;
+ }
+ // Rigid inverse transform in image space. Move the mask and the artwork together.
+ vec2 swayFrame(){
+   return (rigidBase()-.5*size)/(1.+swayPose.w)+.5*size;
+ }
+ vec2 parentPoint(vec2 p){
+   return hinge+R(-swayPose.z)*(p-hinge-swayPose.xy);
+ }
+ ${score?performanceShader(cfg.expression,cfg.radiance):''}
  ${cfg.customSource || 'vec2 directPose(vec2 p){return p;} vec3 directLight(vec2 p,vec3 c){return c;}'}
  void main(){
   vec2 p=(uv-.5)*size/(1.+.037*flags.z*cameraScale)+.5*size;
@@ -264,8 +285,19 @@ async function init(){
      +size.x*vec2(.0061*sin(a-.12)+.0014*sin(2.*a),.0072*cos(a+.25)+.0025*sin(2.*a+.73));
   vec2 fg=material==2?vec2(.013*sin(a+.66),-.012*cos(a+.73)):vec2(.008*sin(a+.68),.008*cos(a-.43));
   p-=flags.z*cameraScale*mix(mix(size.x*vec2(-.007*sin(a+.48),.006*cos(a-.32)),subject,depth),size.x*fg,top);
-  if(!debugView&&dot(flags.xyz,vec3(1.))>0.)p=directPose(p);
+  vec2 locked=rigidBase();
+  if(swayOn){
+    vec2 base=swayFrame();
+    locked=parentPoint(base);
+    float follow=smoothstep(.07,.82,texture(depths,locked/size).r);
+    // Keep the far background in its own frame and use one camera for the figure.
+    p=mix(base,locked,follow);
+  }
+  if(!debugView&&(swayOn||dot(flags.xyz,vec3(1.))>0.))p=directPose(p);
   if(!debugView)p=sharedBend(p);
+  float stiffness=hasRigid?texture(rigidMap,locked/size).r:0.;
+  if(hasRigid && !debugView)p=mix(p,locked,stiffness);
+  ${cfg.expression?'if(expressionOn && stiffness<1.)p=mix(p,moveFeatures(p),1.-stiffness);':''}
   vec3 original=tex(p);
   vec3 field=texture(flow,p/size).rgb;
   vec3 aux=texture(atlas,p/size).rgb;
@@ -276,27 +308,38 @@ async function init(){
     for(int i=0;i<8;i++)c=mix(c,vec3(1.,.25+.51*mod(float(i),2.),.27),.80*mask(p,i));
     c=mix(c,vec3(.93,.36,1.),.6*smoothstep(.5,9.,length(texture(bg,p/size).rg*255.-128.)));
     c=mix(c,vec3(1.,.85,.1),texture(depths,p/size).b*.65);
+    if(hasRigid)c=mix(c,vec3(.20,1.,.50),.60*stiffness);
     frag=vec4(c,1.);return;}
   vec3 c=mix(original,wind(p,original),safe);
+  ${cfg.expression?'if(expressionOn && stiffness<1.)c=mix(c,paintFeatures(p,c),1.-stiffness);':''}
   if(flags.w>0.){
    if(${cfg.exclusive?'false':'true'}){
    float power=.22+.63*pulse(.12,.32)+.20*pulse(.31,.18)+.56*pulse(.58,.39)+.37*pulse(.88,.24)+.042*sin(9.*a);
    vec3 base=c;
    if(ball.z>0.)c=whirl(p,c,power);
-   if(field.z>.001&&material!=1){
+   if(${cfg.radiance?.trace?'false':'true'}&&field.z>.001&&material!=1){
      vec2 dir=(field.xy*255.-128.)/124.;
      c=stream(p,c,dir,field.z*safe*(1.-aux.g),aux.r);
    }
    vec3 glow=flare(p,c,power)*lightGain;
    c=mix(base,c*(material==1?.955:.991)+glow*(1.-.756*c),amount);}
    c=directLight(p,c);}
+  // At full weight even custom texture reads in directLight cannot move the source.
+  if(hasRigid && stiffness>0.){
+    // Use the same interpolated coordinate on both sides of the color blend.
+    vec3 fixedColor=tex(p);
+    ${cfg.rigidMap&&/\bvec3\s+rigidLight\s*\(/.test(cfg.customSource||'')?'if(flags.w>0.)fixedColor=rigidLight(p,fixedColor);':''}
+    c=mix(c,fixedColor,stiffness);
+  }
+  ${cfg.radiance?'if(radianceOn)c=lightScore(p,c,stiffness);':''}
   frag=vec4(c,1.);}
  `)
  gl.linkProgram(prog)
  if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog))
  gl.useProgram(prog)
  const loc=n=>gl.getUniformLocation(prog,n)
- const images=await Promise.all(assets.map(async src=>{const im=new Image;im.src=src;await im.decode();return im}))
+ const inputs=cfg.rigidMap?[...assets,cfg.rigidMap]:assets
+ const images=await Promise.all(inputs.map(async src=>{const im=new Image;im.src=src;await im.decode();return im}))
  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE)
  images.forEach((im,i)=>{
   gl.activeTexture(gl.TEXTURE0+i)
@@ -304,7 +347,7 @@ async function init(){
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im)
   for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE)
   for(const k of [gl.TEXTURE_MAG_FILTER,gl.TEXTURE_MIN_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.LINEAR)
-  gl.uniform1i(loc(['art','m0','m1','m2','bg','flow','atlas','depths','repair'][i]),i)
+  gl.uniform1i(loc(i===assets.length?'rigidMap':['art','m0','m1','m2','bg','flow','atlas','depths','repair'][i]),i)
  })
  const set=(n,v)=>gl['uniform'+v.length+'fv'](loc(n),v)
  cfg.gusts?.forEach((event,i)=>set('windEvents['+i+']',event))
@@ -412,8 +455,24 @@ async function init(){
    }
  }
  const dust=makeParticles()
+ // Cyclic cubic Hermite with monotone slopes, including the last-to-first segment.
+ function sampleKeys(seconds,rows,count){
+   const n=rows.length
+   let j=rows.findIndex(row=>row[0]>seconds)
+   if(j<0)j=n
+   const at=i=>{const row=rows[(i+n)%n];return [row[0]+6*Math.floor(i/n),...row.slice(1)]}
+   const [u,l,r,v]=[j-2,j-1,j,j+1].map(at)
+   const span=r[0]-l[0],x=(seconds-l[0])/span
+   return Array.from({length:count},(_,index)=>{
+     const k=index+1
+     const slope=(a,b)=>(b[k]-a[k])/(b[0]-a[0])
+     const tangent=(a,b)=>a*b<=0?0:2*a*b/(a+b)
+     const m=slope(l,r),left=tangent(slope(u,l),m),right=tangent(m,slope(r,v))
+     return l[k]+(r[k]-l[k])*x*x*(3-2*x)+span*x*(1-x)*((1-x)*left-x*right)
+   })
+ }
  function draw(time,o={}){
-   if(o.still)o={solo:true,wind:false,cloth:false,depth:false,fx:false}
+   if(o.still)o={expression:false,sway:false,solo:true,wind:false,cloth:false,depth:false,fx:false}
    o={depth:cameraGain>0,...o}
    gl.useProgram(prog);gl.bindVertexArray(null);gl.disable(gl.BLEND)
    gl.uniform1f(loc('cameraScale'),cameraGain||.25)
@@ -421,6 +480,19 @@ async function init(){
    gl.uniform1f(loc('lightGain'),o.lightGain??cfg.lightGain??1)
    const u=((time%6)+6)%6*Math.PI/3
    gl.uniform1f(loc('a'),o.solo?0:u);gl.uniform1f(loc('t'),u)
+   const moving=!!cfg.sway&&!o.map&&(o.sway??true)
+   gl.uniform1i(loc('swayOn'),moving)
+   const [dx,dy,angle]=moving?sampleKeys(u*3/Math.PI,cfg.sway,3):[0,0,0]
+   gl.uniform4f(loc('swayPose'),dx,dy,angle*Math.PI/180,moving?(cfg.swayCrop||0):0)
+   if(score){
+     const active=!!cfg.expression&&!o.map&&o.expression!==false
+     gl.uniform1i(loc('expressionOn'),active)
+     gl.uniform1i(loc('radianceOn'),!!cfg.radiance&&!o.map&&!o.solo&&o.fx!==false&&o.radiance!==false)
+     if(active){
+       const values=sampleKeys(u*3/Math.PI,cfg.expression.keys,6)
+       gl.uniform3fv(loc('faceE'),values.slice(0,3));gl.uniform3fv(loc('faceM'),values.slice(3))
+     }
+   }
    gl.uniform1i(loc('debugView'),!!o.map)
    gl.uniform4f(loc('flags'),o.wind!==false,o.cloth!==false,!o.map&&!o.solo&&o.depth!==false,!o.solo&&o.fx!==false)
    gl.drawArrays(gl.TRIANGLES,0,3)
@@ -430,7 +502,8 @@ async function init(){
    if(!paused&&!document.hidden){sec=(sec+Math.min(.08,(now-last)/1000))%6;draw(sec,opts)}
    last=now;requestAnimationFrame(tick)
  }
- for(const [k,title] of Object.entries({still:'原图',wind:'发梢',cloth:'衣料',depth:'视差',fx:'光效',solo:'仅风动',map:'拆层',pause:'暂停'})){
+ for(const [k,title] of Object.entries({expression:'表情',radiance:'光影',sway:'身姿',still:'原图',wind:'发梢',cloth:'衣料',depth:'视差',fx:'光效',solo:score||cfg.sway?'仅主体':'仅风动',map:'拆层',pause:'暂停'})){
+   if(['expression','radiance','sway'].includes(k)&&!cfg[k])continue
    const b=document.createElement('button');b.textContent=title;nav.append(b);b.classList.toggle('on',!!opts[k])
    b.onclick=()=>{if(k==='pause'){paused=!paused;b.textContent=paused?'播放':'暂停'}else b.classList.toggle('on',opts[k]=!opts[k]);draw(sec,opts);b.blur()}
  }

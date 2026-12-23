@@ -59,11 +59,26 @@ def review(out, variants=None):
         if expected != test["htmlSha256"] or expected != sha(html):
             raise ValueError("HTML changed while measuring. Run --review again.")
         motion = load(out / "qa/motion.json")
-        warnings = list(motion["warnings"])
+        warnings = list(test.get("warnings",motion["warnings"]))
         if not variants and (out / "fit.json").is_file() and any(
                 p.get("compare") for p in load(out / "fit.json")["parts"]):
             warnings.append("RECHECK_TIPS_AFTER_CUSTOM_BUILD")
         images = ["qa/mobile.jpg", "qa/crossings.jpg", "review/cycle.jpg", "review/takes.jpg"]
+        if test.get("performance"):
+            summary["performance"]=test["performance"]
+            images.extend("qa/"+name+".jpg" for name in test["performance"]["sheets"])
+        if test.get("rigidCount"):
+            node("anatomy", out, out / "qa", python_env())
+            anatomy = load(out / "qa/rigid.json")
+            warnings.extend(anatomy["warnings"])
+            summary["rigid"] = [{k:v for k,v in r.items() if k!="measurements"}
+                                for r in anatomy["regions"]]
+            if test.get("performance"):
+                clean=load(out / "qa/structure/rigid.json")
+                summary["structure"]=[{k:v for k,v in r.items() if k!="measurements"} for r in clean["regions"]]
+                warnings.extend("RIGID_STRUCTURE_"+w.removeprefix("RIGID_") for w in clean["warnings"])
+                images.extend(f"qa/structure/rigid-{i}.jpg" for i in range(test["rigidCount"]))
+            images.extend(f"qa/rigid-{i}.jpg" for i in range(test["rigidCount"]))
         playback = load(review_dir / "playback.json")
         if playback["complete"]:
             images.append("review/playback.jpg")
@@ -73,7 +88,9 @@ def review(out, variants=None):
             images.insert(1, "review/tips.jpg")
         if (out / "reveal.png").is_file():
             images.append("reveal.png")
-        if "NO_LEAD_MOTION" in warnings or "NO_POSE" in warnings:
+        if any(w.startswith("RIGID_") for w in warnings):
+            action = "inspect-anatomy"
+        elif "NO_LEAD_MOTION" in warnings or "NO_POSE" in warnings:
             action = "revise-motion"
         elif warnings:
             action = "inspect-warnings"

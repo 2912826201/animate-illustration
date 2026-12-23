@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse, json, hashlib, base64
 import cv2 as cv
 import occlusion as occ4
+import performance
 import numpy as np
 
 def seam(img,axis):
@@ -61,6 +62,7 @@ def seam(img,axis):
 def run(source,plan,out,shader=None,*,variant="auto"):
     cfg=json.loads(plan.read_text(encoding="utf-8-sig"))
     cfg.pop('customSource',None)
+    cfg.pop('rigidMap',None)
     if shader:
         src=shader.read_text(encoding='utf-8')
         if not all(name in src for name in ['directPose','directLight']):
@@ -93,6 +95,7 @@ def run(source,plan,out,shader=None,*,variant="auto"):
     if cfg['wind'] not in ('lift','out','right','left'):raise ValueError('unknown wind')
     def number(x):
         return type(x) in (float,int) and np.isfinite(x)
+    performance.validate(cfg)
     camera=cfg.get("cameraGain")
     if "cameraGain" in cfg and not (number(camera) and 0<=camera<=1):
         raise ValueError("cameraGain must be 0..1")
@@ -125,6 +128,50 @@ def run(source,plan,out,shader=None,*,variant="auto"):
         return buf
     guard=field()
     for a in cfg.get('protect',[]):guard=cv.max(guard,ellipse(a))
+    if 'sway' in cfg:
+        keys = cfg['sway']
+        if not isinstance(keys,list) or len(keys)<2 or not cfg.get('body'):
+            raise ValueError('sway requires body ellipses and at least two [seconds, dx, dy, degrees] keys')
+        prev = -1
+        for key in keys:
+            if not (isinstance(key,list) and len(key)==4 and all(map(number,key))
+                    and 0<=key[0]<6 and key[0]>prev):
+                raise ValueError('sway keys must be finite and strictly increasing within [0,6)')
+            prev = key[0]
+        crop = cfg.get('swayCrop',0)
+        if not number(crop) or not 0 <= crop < 1:
+            raise ValueError('swayCrop must be in [0,1)')
+    regions = cfg.get('rigid', [])
+    if not isinstance(regions, list) or not isinstance(cfg.get('track',[]),list):
+        raise ValueError('rigid must be an array of named polygons')
+    times = cfg.get('reviewTimes', [])
+    if not isinstance(times, list) or not all(number(t) and 0 <= t < 6 for t in times):
+        raise ValueError('reviewTimes must be seconds in [0,6)')
+    tracked = cfg.get('track', [])
+    if regions or tracked:
+        fixed = field()
+        for idx,region in enumerate(regions+tracked):
+            if not isinstance(region, dict) or not isinstance(region.get('name'), str) or not region['name'].strip():
+                raise ValueError('rigid regions need a name')
+            points = region.get('polygon')
+            if not isinstance(points, list) or len(points) < 3 or not all(
+                    isinstance(pt, list) and len(pt)==2 and all(type(n)==int for n in pt)
+                    and 0<=pt[0]<W and 0<=pt[1]<H for pt in points):
+                raise ValueError('rigid polygon needs at least three in-frame integer points')
+            poly = np.array(points, np.int32)
+            if abs(cv.contourArea(poly)) < 4:
+                raise ValueError('degenerate rigid polygon')
+            if idx<len(regions):cv.fillPoly(fixed, [poly], 255)
+    if regions:
+        feather = cfg.get('rigidFeather', max(16, .08*min(H,W)))
+        if not number(feather) or feather < 1:
+            raise ValueError('rigidFeather must be at least one pixel')
+        # Full weight throughout the polygon. Only the OUTSIDE fades.
+        d = cv.distanceTransform(255-fixed, cv.DIST_L2, 5)
+        u = np.clip(1-d/feather,0,1)
+        weight = np.uint8(np.rint(255*u*u*(3-2*u)))
+        cfg['rigidMap'] = 'data:image/png;base64,' + base64.b64encode(cv.imencode('.png',weight)[1]).decode()
+        guard = cv.max(guard, fixed)
     safe=cv.dilate(guard,np.ones((5,5),np.uint8))==0
     sheets=[field() for i in range(8)]
     ink=field(); cloth=field(); data=[]; logs=[]; fabric=[]
@@ -250,6 +297,10 @@ def run(source,plan,out,shader=None,*,variant="auto"):
         match=np.clip((np.sum(col*chroma,axis=1))/(np.linalg.norm(chroma)*92+1),0,1)
         v=np.clip(1.-(dist[ty,tx]/(1.25*radius))**2,0,1)
         weight=v*v*(3.-2.*v)*((.77+.23*match) if mode=='current' else (.10+.90*match))
+        if cfg.get('radiance',{}).get('trace'):
+            # Track painted highlights even when the core is neutral white.
+            bright=np.clip((np.min(col,axis=1)-148.)/95.,0,1)
+            weight=np.maximum(weight,bright*v*v*(3.-2.*v))
         use=weight*255>flow[ty,tx,2]
         flow[ty[use],tx[use]]=np.column_stack([128+tangent[use]*124,weight[use]*255,255*phase[use]/len(line)]).clip(0,255).astype('uint8')
     if mode=='current':
@@ -263,6 +314,7 @@ def run(source,plan,out,shader=None,*,variant="auto"):
     maps=[encode(np.dstack(t)) for t in [sheets[:3],sheets[3:6],sheets[6:]+[cloth if lag is None else lag],[dx,dy,guard],[flow[:,:,0],flow[:,:,1],flow[:,:,2]],[flow[:,:,3],ink,cloth],[body,near,custom]]]
     maps.append(encode(plate[:,:,::-1]))
     report={'source_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'parts':logs,'lineConflicts':edges,'rejectedCutouts':rejected,'maxBend':round(float(np.max(np.linalg.norm(dxdy.astype(float)-128,axis=2)))/6,2)}
+    report.update(rigidRegions=[r['name'] for r in regions])
     report.update(variant=variant,plan_sha256=hashlib.sha256(plan.read_bytes()).hexdigest(),
                   shader_sha256=hashlib.sha256(shader.read_bytes()).hexdigest() if shader else None)
     (out/'fit.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -270,6 +322,9 @@ def run(source,plan,out,shader=None,*,variant="auto"):
     cfg.update(locks=data,cloth=fabric,hasLagMap=lag is not None)
     art='data:image/png;base64,'+base64.b64encode(cv.imencode('.png',img)[1]).decode()
     template=(Path(__file__).resolve().parents[1]/'assets/player.html').read_text(encoding='utf-8')
+    if cfg.get('expression') or cfg.get('radiance'):
+        fx=(Path(__file__).resolve().parents[1]/'assets/performance.js').read_text(encoding='utf-8')
+        template=template.replace('/*PERFORMANCE*/',fx)
     obj=json.dumps([cfg,[art,*maps]],ensure_ascii=False).replace('<','\\u003c')
     (out/'index.html').write_text(template.replace('/*PAYLOAD*/',obj),encoding='utf-8')
     return report
